@@ -1,0 +1,73 @@
+'use strict';
+const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])), F={nisn:'NISN',nis:'NIS/NIPD',nama:'Nama lengkap',tempat:'Tempat lahir',lahir:'Tanggal lahir',gender:'Jenis kelamin',kelas:'Kelas/Rombel',sekolah:'Nama sekolah',wali:'Orang tua/wali',program:'Program pendidikan',konsentrasi:'Konsentrasi keahlian',peminatan:'Peminatan',nomor_peserta:'Nomor peserta',ayah:'Nama ayah kandung',ibu:'Nama ibu kandung'}, portalUrl='https://ijazah.pendidikan.go.id/konfirmasi-data';
+const OPS_LOGO='https://lh3.googleusercontent.com/d/1J1Az6M8nxTX9h5OJP6iO5Fm6dRarcM8p';
+let pub={},token='',identity={},role='',year='',years=[],config={},data={students:[],requests:[],logs:[]},page='Dashboard',query='',filter='',klass='',pageNo=1,pageSize=25,selected=new Set(),loginRole='student',timer,importState=null,working=false,bootstrapLogin=false,logoClicks=0,logoClickTimer;
+const title=()=>{let v=role&&role!=='student'?years.find(y=>y.id===year)?.ijazah:pub.year?.ijazah;return 'Konfirmasi Data Ijazah'+(v?' '+v:'')};
+function toast(s){$('#toast').textContent=s;$('#toast').classList.remove('hidden');clearTimeout(timer);timer=setTimeout(()=>$('#toast').classList.add('hidden'),5500)}
+async function rpc(a,p={}){
+ const r=await githubRpc(a,p,token);
+ if(r&&r.ok)return r.data;
+ throw Error(r?.error||'Respons server tidak valid. Periksa deployment dan izin Apps Script.');
+}
+async function task(fn){
+ if(working)return;working=true;$('#busy').classList.remove('hidden');
+ try{await fn()}catch(e){let msg=e.message||String(e);let target=$('#overlay .formError')||$('#root .formError');if(target)target.textContent=msg;toast(msg);
+ if(/Sesi kedaluwarsa|Sesi dicabut|Tahun ajaran tidak aktif|Silakan login/.test(msg)){try{await localLogout()}catch{}}
+ }finally{working=false;$('#busy').classList.add('hidden');$('#busy>div').innerHTML='<span class="loadingSpin"></span>Memproses data…';}
+} 
+function decide(message,expected=''){
+ return new Promise(resolve=>{let el=$('#decision');el.innerHTML='<div class="decisionback"><section class="modal" role="alertdialog" aria-modal="true"><h2>Konfirmasi tindakan</h2><div class="stack" style="margin-top:14px"><p>'+esc(message)+'</p>'+(expected?'<label>Ketik '+esc(expected)+'<input id="decisionInput" autocomplete="off"></label>':'')+'<p class="formError" id="decisionError"></p><div class="row"><button type="button" id="decisionYes">Lanjutkan</button><button type="button" class="secondary" id="decisionNo">Batal</button></div></div></section></div>';
+ const done=v=>{el.innerHTML='';resolve(v)};$('#decisionNo').onclick=()=>done(false);$('#decisionYes').onclick=()=>{if(expected&&$('#decisionInput').value.trim()!==expected){$('#decisionError').textContent='Ketik '+expected+' dengan tepat.';return}done(true)};($('#decisionInput')||$('#decisionYes')).focus();
+ });
+}
+async function localLogout(){studentModel30=null;dws30=null;token='';role='';identity={};years=[];year='';config={};data={students:[],requests:[],logs:[]};selected.clear();queueIds=[];importState=null;window.cred=[];window.studentCardBatch=null;window.importCred=[];window.importReport=[];window.cachedUsers=[];bootstrapLogin=false;close();try{pub=await rpc('public')}catch{}loginUI();}
+function logoSrc(v){return typeof v==='string'&&(/^https:\/\/[^\s<>"']+$/i.test(v)||/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(v))?v:''}
+function schoolLogo(v,cls='logo'){let src=logoSrc(v);return src?'<img class="'+cls+'" src="'+esc(src)+'" alt="Logo sekolah">':''}
+function opsLogo(trigger=false){let img='<img class="opsLogo" src="'+OPS_LOGO+'" alt="OPS TUTORIAL">';return trigger?'<button class="opsTrigger" type="button" data-act="opsTrigger" aria-label="OPS TUTORIAL">'+img+'</button>':img}
+function modal(title,body,wide=false){$('#overlay').innerHTML='<div class="modalback"><section class="modal'+(wide?' modal-wide34':'')+'" role="dialog" aria-modal="true"><div class="modalhead"><h2>'+esc(title)+'</h2><button type="button" class="secondary" data-act="close">×</button></div>'+body+'</section></div>'}
+function close(){ if(typeof closeEvidence35==='function')closeEvidence35(); $('#overlay').innerHTML=''; }
+function btn(label,act,id='',cls='secondary'){return '<button type="button" class="'+cls+'" data-act="'+act+'" data-id="'+esc(id)+'">'+esc(label)+'</button>'}
+function badge(s){s=s||'Belum';let c=/^Berhasil|^Sesuai$|^Aktif$|^Diterima$|^Terverifikasi$/.test(s)?'good':/Tidak sesuai|Gagal|Ditolak|Nonaktif/.test(s)?'bad':/Menunggu|Periksa|Siap|Belum|Tidak ditemukan/.test(s)?'warn':'';return '<span class="pill '+c+'">'+esc(s)+'</span>'}
+function field(k,l,v='',type='text'){return '<label>'+esc(l)+'<input name="'+k+'" type="'+type+'" value="'+esc(v)+'" '+(k==='nisn'?'maxlength="10" inputmode="numeric"':'')+'></label>'}
+function sel(k,l,opts,v){return '<label>'+esc(l)+'<select name="'+k+'">'+opts.map(x=>'<option '+(x===v?'selected':'')+'>'+esc(x)+'</option>').join('')+'</select></label>'}
+function form(id,body,label='Simpan'){return '<form id="'+id+'" class="stack">'+body+'<p class="formError" role="alert"></p>'+'<div class="row"><button type="submit">'+label+'</button>'+btn('Batal','close')+'</div></form>'}
+function formData(f){return Object.fromEntries(new FormData(f))}
+function localDate(v){if(!v)return '—';let d=new Date(v);return isNaN(d)?v:d.toLocaleString('id-ID',{timeZone:'Asia/Jakarta'});}
+function genderCode(v){let z=String(v??'').trim().normalize('NFC').toUpperCase().replace(/\s+/g,' ').replace(/[‐‑‒–—−]/g,'-').replace(/\s*-\s*/g,'-');if(['L','LAKI-LAKI','LAKI LAKI','LAKILAKI','LAKI','PRIA'].includes(z))return 'L';if(['P','PEREMPUAN','WANITA'].includes(z))return 'P';return '';}
+function genderDisplay(v){return genderCode(v)||String(v??'').trim()||'—'}
+function compareField(k,v){
+ let z=String(v??'').trim();if(!z)return '';
+ if(k==='lahir'){let iso=birthISO(z),d=new Date(iso+'T00:00:00Z');return iso&&!isNaN(d)&&d.toISOString().slice(0,10)===iso?iso:z;}
+ if(k==='nisn'||k==='nis')return z;
+ z=z.normalize('NFC').replace(/\s+/g,' ').toUpperCase();
+ if(k==='gender')return genderCode(z)||z;
+ if(k==='kelas'){let m=z.match(/^(?:KELAS\s*)?(\d{1,2})(?:[\s-]*([A-Z]))?$/);if(m)return m[1]+(m[2]||'');}
+ return z;
+}
+function studentFields(s={}){return '<div class="formgrid">'+Object.entries(visibleF30(s)).map(([k,l])=>k==='gender'?sel(k,l,['','L','P'],genderCode(s[k])):field(k,l,k==='lahir'?birthISO(s[k]):s[k]||'',k==='lahir'?'date':'text')).join('')+'</div>'}
+function download(blob,name){let url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();setTimeout(()=>{URL.revokeObjectURL(url);a.remove()},5000)}
+function fileName(s,ext){return s+' - '+title()+' - '+(config.nama_sekolah||'Sekolah').replace(/[\\/:*?"<>|]/g,'_')+'.'+ext}
+async function copy(s){try{await navigator.clipboard.writeText(s);toast('Disalin.')}catch{modal('Salin teks','<textarea readonly style="height:150px">'+esc(s)+'</textarea><small>Pilih semua dan salin manual.</small>')}}
+function birthISO(v){let t=birthDisplay(v),m=String(t||'').match(/^(\d{2})-(\d{2})-(\d{4})$/);return m?m[3]+'-'+m[2]+'-'+m[1]:''}
+function birthDisplay(v){let direct=String(v||'').match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);if(direct)return direct[1].padStart(2,'0')+'-'+direct[2].padStart(2,'0')+'-'+direct[3];let m=String(v||'').match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);if(!m)return v||'';let [,y,mo,day]=m;if(+mo>12&&+day<=12)[mo,day]=[day,mo];return day.padStart(2,'0')+'-'+mo.padStart(2,'0')+'-'+y}
+function reportRows(a){return a.map(s=>[s.nisn,s.nama,s.tempat,birthDisplay(s.lahir),s.kelas,s.status||'Belum',s.final||'Belum',s.portal||'Belum diproses',s.catatan||'',s.finalnote||'',s.portalnote||''])}
+const headers=['NISN','Nama lengkap','Tempat lahir','Tanggal lahir','Kelas','Konfirmasi siswa','Final admin','Portal Ijazah','Catatan siswa','Catatan final','Catatan portal'];
+async function excel(a,template=false){if(!window.ExcelJS)throw Error('Library Excel belum termuat; periksa internet.');let wb=new ExcelJS.Workbook();wb.creator='OPS TUTORIAL';function sheet(name,cols,rows){let sh=wb.addWorksheet(name);sh.addRow([title()]);sh.mergeCells(1,1,1,cols.length);sh.getCell('A1').font={bold:true,size:17,color:{argb:'FF14263F'}};sh.addRow([config.nama_sekolah||'']);sh.addRow(cols);sh.getRow(3).eachCell(c=>{c.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF14263F'}};c.font={bold:true,color:{argb:'FFFFFFFF'}};c.alignment={wrapText:true}});rows.forEach((r,i)=>{let row=sh.addRow(r.map(x=>String(x??'')));row.eachCell(c=>{c.numFmt='@';c.alignment={vertical:'top',wrapText:true};c.border={bottom:{style:'hair',color:{argb:'FFDCE4ED'}}};if(i%2===0)c.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFF1F5FA'}};if(/^(Berhasil|Sesuai$)/.test(c.value))c.font={color:{argb:'FF137E79'},bold:true};});});sh.columns.forEach((c,i)=>c.width=Math.min(38,Math.max(15,cols[i]?.length+3||15)));sh.views=[{state:'frozen',ySplit:3}];sh.autoFilter={from:{row:3,column:1},to:{row:3,column:cols.length}};return sh}
+if(template)sheet('Data Siswa',Object.values(visibleF30()),[]);else{sheet('Ringkasan',['Indikator','Jumlah'],[['Total',a.length],['Sesuai',a.filter(s=>s.status==='Sesuai').length],['Final',a.filter(s=>s.final).length],['Portal berhasil',a.filter(s=>s.portal?.startsWith('Berhasil')).length]]);sheet('Data Siswa',Object.values(F),a.map(s=>Object.keys(F).map(k=>s[k])));sheet('Konfirmasi Siswa',headers,reportRows(a));sheet('Pengajuan Perbaikan',['Nama','NISN','Usulan','Status','Catatan'],data.requests.filter(r=>a.some(s=>s.id===r.student)).map(r=>{let s=a.find(s=>s.id===r.student);return [s.nama,s.nisn,r.proposal,r.status,r.resolved||r.note]}));sheet('Verifikasi Final',headers,reportRows(a.filter(s=>s.final)));sheet('Portal Ijazah',headers,reportRows(a.filter(s=>s.final)));sheet('SPTJM',['NISN','Nama','Kelas','Status SPTJM','Nomor'],a.map(s=>[s.nisn,s.nama,s.kelas,s.sptjm?.status||'Belum terbit',s.sptjm?.version||'']));}download(new Blob([await wb.xlsx.writeBuffer()],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),fileName(template?'Template Data Siswa':'Rekap','xlsx'))}
+function pdf(a,individual=false){if(!window.jspdf?.jsPDF)throw Error('Library PDF belum termuat.');let d=new jspdf.jsPDF({orientation:individual?'portrait':'landscape',unit:'mm',format:'a4'});d.setFontSize(16);d.text(title(),14,17);d.setFontSize(10);d.text((config.nama_sekolah||pub.config?.nama_sekolah||'Sekolah')+' | '+(years.find(y=>y.id===year)?.label||pub.year?.label||''),14,24);if(individual){let s=a[0];d.autoTable({startY:30,head:[['Identitas','Data']],body:[...Object.entries(role==='student'?visibleF30(s):F).map(([k,l])=>[l,(k==='lahir'?birthDisplay(s[k]):k==='gender'?genderDisplay(s[k]):s[k])||'—']),['Status konfirmasi',s.status||'Belum'],['Catatan',s.catatan||''],['Waktu',localDate(s.waktu)]],styles:{fontSize:10},headStyles:{fillColor:[20,38,63]}})}else d.autoTable({startY:30,head:[headers.slice(0,8)],body:reportRows(a).map(r=>r.slice(0,8)),styles:{fontSize:9,overflow:'linebreak'},headStyles:{fillColor:[20,38,63]},showHead:'everyPage'});let pages=d.getNumberOfPages();for(let i=1;i<=pages;i++){d.setPage(i);d.setFontSize(8);d.text('OPS TUTORIAL • '+i+'/'+pages,14,d.internal.pageSize.getHeight()-8)}d.save(fileName(individual?'Bukti Konfirmasi':'Rekap Konfirmasi','pdf'))}
+const DEFAULT_SPTJM30='Saya telah memeriksa seluruh identitas anak bersama dokumen fisik Akta Kelahiran, Kartu Keluarga, dan ijazah sebelumnya apabila tersedia.\nSaya menyatakan data yang saya konfirmasi benar sesuai dokumen sah, dan bertanggung jawab atas kebenaran informasi serta dokumen yang saya sampaikan.\nApabila kemudian ditemukan kesalahan akibat kelalaian atau informasi yang saya berikan, saya bersedia bertanggung jawab dan tidak membebankan kesalahan tersebut kepada sekolah sepanjang sekolah telah menjalankan kewajibannya sebagaimana mestinya.\nSaya bersedia mengikuti prosedur perbaikan sesuai ketentuan. Pernyataan ini dibuat dengan sadar tanpa paksaan.';
+let studentModel30=null,dws30=null,signed30=false;
+function level30(){return (role&&role!=='student'?config:pub.config||{}).jenjang||''}
+function visibleF30(s={}){let level=level30();return Object.fromEntries(Object.entries(F).filter(([k])=>role!=='student'||!['wali','nomor_peserta'].includes(k)).filter(([k])=>!['program','konsentrasi','peminatan','nomor_peserta'].includes(k)||s[k]||k==='nomor_peserta'&&['SD','SMP','SMA','SMK'].includes(level)||['program','konsentrasi'].includes(k)&&level==='SMK'||k==='peminatan'&&level==='SMA'))}
+function prior30(){return ['SD','SMP','SMA','SMK'].includes(level30())}
+// Semantic metric cards share the existing school-level theme.
+const METRIC_TONES37=['theme','teal','blue','green','amber','rose','orange','violet','slate'];
+function metricCard37(label,value,hint='',tone='theme'){
+ let safeTone=METRIC_TONES37.includes(tone)?tone:'theme';
+ return '<article class="card metric metric37 tone37-'+safeTone+'"><span class="metricLabel37">'+esc(label)+'</span><strong class="metricValue37">'+esc(value)+'</strong>'+(hint?'<i class="metricHint37">'+esc(hint)+'</i>':'')+'</article>';
+}
+function applyTheme30(){let c=role&&role!=='student'?config:pub.config||{},colors={PAUD:'#a15c06',TK:'#ae3c70',SD:'#ab343b',SMP:'#245eb4',SMA:'#465a73',SMK:'#137e79',Merah:'#ab343b',Biru:'#245eb4',Teal:'#137e79',Slate:'#465a73',Amber:'#a15c06',Pink:'#ae3c70'};document.documentElement?.style?.setProperty('--blue',colors[c.warna]||colors[c.jenjang]||'#245eb4')}
+function downloadDoc30(r){let ext=({'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png','image/webp':'webp'})[r.mime];download(new Blob([Uint8Array.from(atob(r.base64),c=>c.charCodeAt(0))],{type:r.mime}),r.kind+'.'+ext)}
+function bool33(k,l,v,yes='Aktif',no='Nonaktif'){return '<label>'+esc(l)+'<select name="'+k+'"><option value="1" '+(v==='1'?'selected':'')+'>'+yes+'</option><option value="0" '+(v!=='1'?'selected':'')+'>'+no+'</option></select></label>'}
+function choice33(k,l,items,v){return '<label>'+esc(l)+'<select name="'+k+'">'+items.map(([a,b])=>'<option value="'+a+'" '+(a===v?'selected':'')+'>'+esc(b)+'</option>').join('')+'</select></label>'}
+function buildSptjmText34(base,y){return (base||DEFAULT_SPTJM30).replace(/\{tahun_ijazah\}/g,y)+'\nSaya bertanggung jawab atas data yang saya konfirmasi untuk penerbitan dokumen kelulusan tahun '+y+'. Jika kesalahan di kemudian hari berasal dari data atau kelalaian pemeriksaan saya, saya tidak akan menyalahkan atau menuntut sekolah atas kesalahan tersebut sepanjang sekolah telah menjalankan kewajibannya, tanpa mengurangi hak dan prosedur perbaikan sesuai ketentuan.'}
